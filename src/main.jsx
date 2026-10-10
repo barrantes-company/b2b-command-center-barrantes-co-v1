@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client'
 import { CalendarDays, LayoutDashboard, Users, Target, Settings, LogOut, Plus, Save, Search, Trash2, CheckCircle2, NotebookPen, Cloud, Upload } from 'lucide-react'
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, AreaChart, Area, CartesianGrid, Cell } from 'recharts'
 import { Analytics } from '@vercel/analytics/react'
+import { SpeedInsights } from '@vercel/speed-insights/react'
 import { supabase, hasSupabase } from './lib/supabaseClient'
 import { pipelineStages } from './data/seed'
 import {
@@ -53,7 +54,7 @@ function AuthGate({ children }){
   return children({ signOut })
 }
 
-function App(){ return <><AuthGate>{({ signOut }) => <CommandCenter signOut={signOut} />}</AuthGate><Analytics /></> }
+function App(){ return <><AuthGate>{({ signOut }) => <CommandCenter signOut={signOut} />}</AuthGate><Analytics /><SpeedInsights /></> }
 
 function CommandCenter({ signOut }){
   const [db, setDb] = useState(readLocal)
