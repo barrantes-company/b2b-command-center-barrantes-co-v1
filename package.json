@@ -11,7 +11,7 @@
     "audit": "npm audit"
   },
   "dependencies": {
-    "@mendable/firecrawl-js": "^4.11.1",
+    "@mendable/firecrawl-js": "^4.51.0",
     "@neondatabase/serverless": "^0.10.4",
     "@supabase/supabase-js": "^2.45.4",
     "@vercel/analytics": "^2.0.1",
