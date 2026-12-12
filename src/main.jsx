@@ -14,43 +14,140 @@ import './styles.css'
 function heatLabel(prob){ if(prob >= 75) return 'Muy caliente'; if(prob >= 50) return 'Caliente'; if(prob >= 25) return 'Tibio'; return 'Frío' }
 function stageName(id){ return pipelineStages.find(s => s.id === id)?.name || id }
 
+// Supabase processes the implicit recovery fragment during client initialization.
+const recoveryLink = new URLSearchParams(location.hash.slice(1)).get('type') === 'recovery'
+const linkError = [location.hash, location.search].some(part => {
+  const params = new URLSearchParams(part.slice(1))
+  return params.has('error') || params.has('error_code')
+})
+const pendingReset = 'b2b-password-recovery'
+
 function AuthGate({ children }){
   const [session, setSession] = useState(null)
   const [loading, setLoading] = useState(hasSupabase)
+  const [mode, setMode] = useState(linkError ? 'request' : 'login')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
-  const [error, setError] = useState('')
+  const [confirmation, setConfirmation] = useState('')
+  const [error, setError] = useState(linkError ? 'El enlace no es válido o ya venció. Solicita otro.' : '')
+  const [busy, setBusy] = useState(false)
+  const requesting = mode === 'request'
+  const resetting = mode === 'reset'
+
+  function changeMode(next){
+    setPassword('')
+    setConfirmation('')
+    setError('')
+    setMode(next)
+  }
 
   useEffect(() => {
-    if(!hasSupabase){ setLoading(false); return }
-    supabase.auth.getSession().then(({ data }) => { setSession(data.session); setLoading(false) })
-    const { data: listener } = supabase.auth.onAuthStateChange((_event, newSession) => setSession(newSession))
+    if(!hasSupabase) return
+    if(linkError) history.replaceState(null, '', location.pathname)
+    const { data: listener } = supabase.auth.onAuthStateChange((event, current) => {
+      if(event === 'PASSWORD_RECOVERY' && current){
+        sessionStorage.setItem(pendingReset, current.user.id)
+        changeMode('reset')
+      }
+      if(event === 'SIGNED_OUT'){
+        sessionStorage.removeItem(pendingReset)
+        setMode(previous => previous === 'reset' ? 'login' : previous)
+      }
+      setSession(current)
+    })
+    supabase.auth.getSession().then(({ data }) => {
+      const current = data.session
+      setSession(current)
+      if(!linkError && current && (recoveryLink || sessionStorage.getItem(pendingReset) === current.user.id)){
+        sessionStorage.setItem(pendingReset, current.user.id)
+        setMode('reset')
+      } else if(recoveryLink && !linkError && !current){
+        setMode('request')
+        setError('El enlace ya no está disponible. Solicita otro.')
+      }
+    }).catch(() => setError('No se pudo verificar la sesión. Vuelve a cargar la página.'))
+      .finally(() => setLoading(false))
     return () => listener.subscription.unsubscribe()
   }, [])
 
-  async function signIn(e){
-    e.preventDefault(); setError('')
-    if(!hasSupabase){ setError('Supabase no está configurado. Revise el archivo .env.'); return }
-    const { error } = await supabase.auth.signInWithPassword({ email, password })
-    if(error) setError(error.message)
+  async function signOut(){
+    const { error } = await supabase.auth.signOut(resetting ? { scope: 'local' } : undefined)
+    if(error) throw error
+    sessionStorage.removeItem(pendingReset)
+    setSession(null)
+    changeMode('login')
   }
-  async function signOut(){ if(hasSupabase) await supabase.auth.signOut(); setSession(null) }
 
-  if(loading) return <div className="loading">Cargando Command Center...</div>
-  if(!session){
-    return <main className="authPage"><section className="authCard">
-      <div className="miniK">B2B Command Center · Barrantes Co.</div>
-      <h1>Acceso corporativo privado</h1>
-      <p>Ingreso conectado a Supabase Auth. Modo nube obligatorio.</p>
-      <form onSubmit={signIn} className="authForm">
-        <input value={email} onChange={e=>setEmail(e.target.value)} placeholder="correo corporativo" type="email" />
-        <input value={password} onChange={e=>setPassword(e.target.value)} placeholder="contraseña" type="password" />
-        {error && <div className="error">{error}</div>}
-        <button className="btn dark">Ingresar</button>
-      </form>
-    </section></main>
+  async function submit(e){
+    e.preventDefault()
+    if(busy || mode === 'sent' || mode === 'done') return
+    setError('')
+    if(!hasSupabase) return setError('El servicio de acceso no está configurado.')
+    if(resetting && password !== confirmation) return setError('Las contraseñas no coinciden.')
+    setBusy(true)
+    try {
+      if(requesting){
+        const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), {
+          redirectTo: window.location.origin + '/'
+        })
+        if(error) throw error
+        changeMode('sent')
+      } else if(resetting){
+        if(!session) return changeMode('request')
+        const { error } = await supabase.auth.updateUser({ password })
+        if(error) throw error
+        sessionStorage.removeItem(pendingReset)
+        changeMode('done')
+      } else {
+        const { error } = await supabase.auth.signInWithPassword({ email: email.trim(), password })
+        if(error) throw error
+      }
+    } catch(err){
+      if(err.status === 429) setError('Demasiados intentos. Espera unos minutos y vuelve a intentarlo.')
+      else if(err.code === 'invalid_credentials') setError('Correo o contraseña incorrectos.')
+      else if(err.code === 'same_password') setError('Elige una contraseña distinta de la anterior.')
+      else if(err.code === 'weak_password') setError('Usa una contraseña más segura con letras, números y símbolos.')
+      else setError(requesting ? 'No se pudo solicitar el enlace. Inténtalo más tarde.' :
+        resetting ? 'No se pudo guardar la contraseña. Revisa tu conexión o solicita otro enlace.' :
+        'No se pudo iniciar sesión. Revisa tu conexión e inténtalo de nuevo.')
+    } finally {
+      setBusy(false)
+    }
   }
-  return children({ signOut })
+
+  if(loading) return <div className="loading">Cargando Command Center…</div>
+  if(session && mode === 'login') return children({ signOut })
+
+  const [title, hint] = {
+    login: ['Acceso corporativo privado', 'Ingresa con tu correo corporativo y contraseña.'],
+    request: ['Recuperar acceso', 'Te enviaremos un enlace al correo registrado en B2B Command Center.'],
+    sent: ['Revisa tu correo', 'Si existe una cuenta con ese correo, recibirás un enlace para cambiar la contraseña. Revisa también la carpeta de spam.'],
+    reset: ['Nueva contraseña', 'Usa al menos 8 caracteres y evita reutilizar tu contraseña anterior.'],
+    done: ['Contraseña actualizada', 'Ya puedes continuar con tu sesión.']
+  }[mode]
+  return <main className="authPage"><section className="authCard">
+    <div className="miniK">B2B Command Center · Barrantes Co.</div>
+    <h1>{title}</h1>
+    <p role="status">{hint}</p>
+    <form onSubmit={submit} className="authForm" aria-busy={busy}>
+      {(requesting || mode === 'login') && <input aria-label="Correo corporativo" value={email}
+        onChange={e=>setEmail(e.target.value)} placeholder="Correo corporativo" type="email" autoComplete="username" required />}
+      {(resetting || mode === 'login') && <input key={mode} value={password} onChange={e=>setPassword(e.target.value)}
+        aria-label={resetting ? 'Nueva contraseña' : 'Contraseña'} placeholder={resetting ? 'Nueva contraseña' : 'Contraseña'}
+        type="password" autoComplete={resetting ? 'new-password' : 'current-password'} minLength={resetting ? 8 : undefined} required />}
+      {resetting && <input value={confirmation} onChange={e=>setConfirmation(e.target.value)} aria-label="Confirmar contraseña"
+        placeholder="Confirmar contraseña" type="password" autoComplete="new-password" required />}
+      {error && <div className="error" role="alert">{error}</div>}
+      {mode === 'done' ? <button type="button" className="btn dark" onClick={()=>changeMode('login')}>Continuar</button> :
+        mode !== 'sent' && <button type="submit" className="btn dark" disabled={busy}>
+          {busy ? 'Procesando…' : requesting ? 'Enviar enlace de recuperación' : resetting ? 'Guardar contraseña' : 'Ingresar'}
+        </button>}
+      {mode !== 'done' && <button type="button" className="btn" disabled={busy} onClick={()=>{
+        if(resetting) signOut().catch(()=>setError('No se pudo cerrar la sesión. Vuelve a intentarlo.'))
+        else changeMode(mode === 'login' ? 'request' : 'login')
+      }}>{mode === 'login' ? 'Olvidé mi contraseña' : resetting ? 'Cancelar y cerrar sesión' : 'Volver al inicio de sesión'}</button>}
+    </form>
+  </section></main>
 }
 
 function App(){ return <><AuthGate>{({ signOut }) => <CommandCenter signOut={signOut} />}</AuthGate><Analytics /></> }
